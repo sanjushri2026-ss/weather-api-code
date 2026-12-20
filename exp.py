@@ -1,234 +1,237 @@
-import csv
+
+import requests
 import os
+import time
+
+from dotenv import load_dotenv
 from datetime import datetime
-from collections import defaultdict
 
-FILE_NAME = "expenses.csv"
-FIELDNAMES = ["date", "category", "description", "amount"]
+# Load environment variables
+load_dotenv()
 
+API_KEY = os.getenv("OPENWEATHER_API_KEY")
 
-def create_file():
-    if not os.path.exists(FILE_NAME):
-        with open(FILE_NAME, "w", newline="", encoding="utf-8") as file:
-            writer = csv.DictWriter(file, fieldnames=FIELDNAMES)
-            writer.writeheader()
+BASE_URL = "https://api.openweathermap.org/data/2.5"
 
-
-def read_expenses():
-    create_file()
-    expenses = []
-
-    with open(FILE_NAME, "r", newline="", encoding="utf-8") as file:
-        reader = csv.DictReader(file)
-
-        for row in reader:
-            try:
-                datetime.strptime(row["date"], "%Y-%m-%d")
-
-                amount = float(row["amount"])
-                if amount <= 0:
-                    continue
-
-                category = row["category"].strip()
-                description = row["description"].strip()
-
-                if not category or not description:
-                    continue
-
-                expenses.append({
-                    "date": row["date"],
-                    "category": category,
-                    "description": description,
-                    "amount": amount
-                })
-
-            except (ValueError, TypeError, KeyError):
-                print("Skipping invalid expense record.")
-
-    return expenses
+# Cache weather results for 10 minutes
+CACHE_DURATION = 600
+weather_cache = {}
 
 
-def save_expense(expense):
-    create_file()
+class WeatherApp:
 
-    with open(FILE_NAME, "a", newline="", encoding="utf-8") as file:
-        writer = csv.DictWriter(file, fieldnames=FIELDNAMES)
-        writer.writerow(expense)
+    def __init__(self):
+        self.session = requests.Session()
 
+    def get_weather(self, city):
 
-def add_expense():
-    print("\n--- Add Expense ---")
+        city = city.strip()
 
-    while True:
-        date_text = input("Date (YYYY-MM-DD): ")
-
-        try:
-            datetime.strptime(date_text, "%Y-%m-%d")
-            break
-        except ValueError:
-            print("Invalid date. Please enter YYYY-MM-DD.")
-
-    category = input("Category: ").strip()
-
-    while not category:
-        print("Category cannot be empty.")
-        category = input("Category: ").strip()
-
-    description = input("Description: ").strip()
-
-    while not description:
-        print("Description cannot be empty.")
-        description = input("Description: ").strip()
-
-    while True:
-        try:
-            amount = float(input("Amount: ₹"))
-
-            if amount <= 0:
-                print("Amount must be greater than zero.")
-                continue
-
-            break
-
-        except ValueError:
-            print("Please enter a valid amount.")
-
-    expense = {
-        "date": date_text,
-        "category": category,
-        "description": description,
-        "amount": amount
-    }
-
-    save_expense(expense)
-
-    print("\nExpense added successfully!")
-
-
-def view_expenses(expenses=None):
-    print("\n--- Expense Records ---")
-
-    if expenses is None:
-        expenses = read_expenses()
-
-    if not expenses:
-        print("No expenses found.")
-        return
-
-    print(f"{'Date':<12} {'Category':<15} {'Description':<25} {'Amount':>12}")
-    print("-" * 68)
-
-    for item in expenses:
-        print(
-            f"{item['date']:<12} "
-            f"{item['category']:<15} "
-            f"{item['description'][:24]:<25} "
-            f"{item['amount']:>12.2f}"
-        )
-
-    total = sum(item["amount"] for item in expenses)
-
-    print("-" * 68)
-    print(f"Total Expenses: ₹{total:.2f}")
-
-
-def filter_expenses():
-    expenses = read_expenses()
-
-    if not expenses:
-        print("No expenses available.")
-        return
-
-    print("\n1. Filter by Category")
-    print("2. Filter by Date")
-
-    choice = input("Enter your choice: ")
-
-    if choice == "1":
-        category = input("Enter category: ").strip().lower()
-
-        filtered = [
-            e for e in expenses
-            if e["category"].lower() == category
-        ]
-
-    elif choice == "2":
-        date_text = input("Enter date (YYYY-MM-DD): ")
-
-        try:
-            datetime.strptime(date_text, "%Y-%m-%d")
-        except ValueError:
-            print("Invalid date format.")
+        if not city:
+            print("\nPlease enter a city name.")
             return
 
-        filtered = [
-            e for e in expenses
-            if e["date"] == date_text
-        ]
+        if not API_KEY:
+            print("\nAPI key not found!")
+            print("Please configure your .env file.")
+            return
 
-    else:
-        print("Invalid choice.")
-        return
+        # Check cache
+        cache_key = city.lower()
 
-    view_expenses(filtered)
+        if cache_key in weather_cache:
 
+            cached_data, timestamp = weather_cache[cache_key]
 
-def category_summary():
-    expenses = read_expenses()
+            if time.time() - timestamp < CACHE_DURATION:
 
-    if not expenses:
-        print("No expenses available.")
-        return
+                print("\nUsing cached weather data...")
+                self.display_weather(cached_data)
+                return
 
-    totals = defaultdict(float)
+        try:
 
-    for expense in expenses:
-        totals[expense["category"]] += expense["amount"]
+            # Current weather API
+            weather_url = f"{BASE_URL}/weather"
 
-    print("\n--- Category Summary ---")
-    print(f"{'Category':<20} {'Total (₹)':>15}")
-    print("-" * 37)
+            params = {
+                "q": city,
+                "appid": API_KEY,
+                "units": "metric"
+            }
 
-    for category, total in sorted(totals.items()):
-        print(f"{category:<20} {total:>15.2f}")
+            response = self.session.get(
+                weather_url,
+                params=params,
+                timeout=10
+            )
 
-    grand_total = sum(totals.values())
+            if response.status_code == 401:
+                print("\nInvalid or inactive API key.")
+                print("Check your key and try again later.")
+                return
 
-    print("-" * 37)
-    print(f"{'Grand Total':<20} {grand_total:>15.2f}")
+            elif response.status_code == 404:
+                print("\nCity not found!")
+                print("Please enter a valid city name.")
+                return
+
+            elif response.status_code == 429:
+                print("\nAPI request limit exceeded.")
+                return
+
+            response.raise_for_status()
+
+            weather_data = response.json()
+
+            # Forecast API
+            forecast_url = f"{BASE_URL}/forecast"
+
+            forecast_response = self.session.get(
+                forecast_url,
+                params=params,
+                timeout=10
+            )
+
+            forecast_response.raise_for_status()
+
+            forecast_data = forecast_response.json()
+
+            # Combine both JSON responses
+            result = {
+                "weather": weather_data,
+                "forecast": forecast_data
+            }
+
+            # Save in cache
+            weather_cache[cache_key] = (
+                result,
+                time.time()
+            )
+
+            self.display_weather(result)
+
+        except requests.exceptions.Timeout:
+
+            print("\nRequest timed out.")
+            print("Please check your internet connection.")
+
+        except requests.exceptions.ConnectionError:
+
+            print("\nUnable to connect to the weather server.")
+
+        except requests.exceptions.HTTPError as error:
+
+            print("\nWeather API error:", error)
+
+        except requests.exceptions.RequestException as error:
+
+            print("\nRequest failed:", error)
+
+        except ValueError:
+
+            print("\nUnable to read the JSON response.")
+
+        except KeyError:
+
+            print("\nUnexpected API response format.")
+
+    def display_weather(self, data):
+
+        weather = data["weather"]
+        forecast = data["forecast"]
+
+        city = weather["name"]
+        country = weather["sys"]["country"]
+
+        temperature = weather["main"]["temp"]
+        feels_like = weather["main"]["feels_like"]
+
+        humidity = weather["main"]["humidity"]
+        pressure = weather["main"]["pressure"]
+
+        condition = weather["weather"][0]["description"]
+
+        wind_speed = weather["wind"]["speed"]
+
+        sunrise = datetime.fromtimestamp(
+            weather["sys"]["sunrise"]
+        ).strftime("%I:%M %p")
+
+        sunset = datetime.fromtimestamp(
+            weather["sys"]["sunset"]
+        ).strftime("%I:%M %p")
+
+        print("\n" + "=" * 45)
+        print("          REAL-TIME WEATHER REPORT")
+        print("=" * 45)
+
+        print(f"\nLocation       : {city}, {country}")
+        print(f"Temperature    : {temperature} °C")
+        print(f"Feels Like     : {feels_like} °C")
+        print(f"Humidity       : {humidity}%")
+        print(f"Condition      : {condition.title()}")
+        print(f"Wind Speed     : {wind_speed} m/s")
+        print(f"Pressure       : {pressure} hPa")
+        print(f"Sunrise        : {sunrise}")
+        print(f"Sunset         : {sunset}")
+
+        print("\n" + "-" * 45)
+        print("             WEATHER FORECAST")
+        print("-" * 45)
+
+        # Display next 5 forecast periods
+        forecast_list = forecast["list"][:5]
+
+        for item in forecast_list:
+
+            forecast_time = datetime.fromtimestamp(
+                item["dt"]
+            ).strftime("%d %b, %I:%M %p")
+
+            temp = item["main"]["temp"]
+
+            description = item["weather"][0]["description"]
+
+            humidity_value = item["main"]["humidity"]
+
+            print(f"\nTime       : {forecast_time}")
+            print(f"Temperature: {temp} °C")
+            print(f"Condition  : {description.title()}")
+            print(f"Humidity   : {humidity_value}%")
+
+        print("\n" + "=" * 45)
 
 
 def main():
-    create_file()
+
+    app = WeatherApp()
+
+    print("\n=========================================")
+    print("       PYTHON WEATHER APPLICATION")
+    print("=========================================")
 
     while True:
-        print("\n========== EXPENSE TRACKER ==========")
-        print("1. Add Expense")
-        print("2. View All Expenses")
-        print("3. Filter Expenses")
-        print("4. Category Summary")
-        print("5. Exit")
 
-        choice = input("\nEnter your choice (1-5): ")
+        print("\n1. Check Weather")
+        print("2. Exit")
+
+        choice = input("\nEnter your choice: ").strip()
 
         if choice == "1":
-            add_expense()
+
+            city = input("\nEnter city name: ")
+
+            app.get_weather(city)
 
         elif choice == "2":
-            view_expenses()
 
-        elif choice == "3":
-            filter_expenses()
-
-        elif choice == "4":
-            category_summary()
-
-        elif choice == "5":
-            print("Thank you for using Expense Tracker!")
+            print("\nThank you for using Weather App!")
             break
 
         else:
-            print("Invalid choice. Please try again.")
+
+            print("\nInvalid choice. Please try again.")
 
 
 if __name__ == "__main__":
